@@ -33,6 +33,7 @@ input{width:100%;padding:13px;border:1px solid #ccd5e3;
 button{border:0;border-radius:8px;padding:12px 18px;
   background:var(--blue);color:#fff;font-weight:700;cursor:pointer}
 button.secondary{background:#e9effb;color:#23477e}
+button:disabled{opacity:.55;cursor:wait}
 .login button{width:100%;margin-top:14px}
 .heading,.section-title{display:flex;justify-content:space-between;
   align-items:center;gap:15px}
@@ -50,9 +51,11 @@ th{color:var(--muted);font-size:13px}
 .status{font-weight:700}
 .status.no_alerts{color:var(--green)}
 .status.needs_review{color:var(--orange)}
-.status.scanner_error{color:var(--red)}
 .hidden{display:none!important}
 footer{text-align:center;padding:25px;color:var(--muted)}
+.connection{display:inline-flex;align-items:center;gap:7px;
+  font-size:13px;font-weight:700;color:var(--green)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
 @media(max-width:650px){
  .stats{grid-template-columns:1fr}
  .heading,.section-title{align-items:flex-start;flex-direction:column}
@@ -74,8 +77,8 @@ footer{text-align:center;padding:25px;color:var(--muted)}
     <h1>Private Dashboard</h1>
     <p>Enter your dashboard access token to view scan reports.</p>
     <label for="token">Access token</label>
-    <input id="token" type="password" placeholder="Dashboard token"
-      autocomplete="current-password">
+    <input id="token" type="password"
+      placeholder="Dashboard token" autocomplete="current-password">
     <button id="connect">Connect dashboard</button>
     <p id="loginError" class="error" role="alert"></p>
   </section>
@@ -85,19 +88,26 @@ footer{text-align:center;padding:25px;color:var(--muted)}
       <div>
         <h1>Security overview</h1>
         <p>Automated passive website monitoring.</p>
+        <span class="connection">
+          <span class="dot"></span>
+          Database connected
+        </span>
       </div>
       <button id="refresh" class="secondary">Refresh reports</button>
     </div>
 
     <div class="stats">
       <article class="stat">
-        <span>Websites monitored</span><strong id="siteCount">—</strong>
+        <span>Websites monitored</span>
+        <strong id="siteCount">—</strong>
       </article>
       <article class="stat">
-        <span>Total scans</span><strong id="scanCount">—</strong>
+        <span>Recent scans (maximum 20)</span>
+        <strong id="scanCount">—</strong>
       </article>
       <article class="stat">
-        <span>Latest findings</span><strong id="findingCount">—</strong>
+        <span>Findings in recent scans</span>
+        <strong id="findingCount">—</strong>
       </article>
     </div>
 
@@ -106,16 +116,23 @@ footer{text-align:center;padding:25px;color:var(--muted)}
         <h2>Latest scan reports</h2>
         <span id="updated" class="muted">Not updated</span>
       </div>
+
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Website</th><th>Scan date</th>
-              <th>Alerts</th><th>Status</th>
+              <th>Website</th>
+              <th>Scan date</th>
+              <th>Alerts</th>
+              <th>High</th>
+              <th>Medium</th>
+              <th>Low</th>
+              <th>Info</th>
+              <th>Status</th>
             </tr>
           </thead>
           <tbody id="reports">
-            <tr><td colspan="4">No reports loaded.</td></tr>
+            <tr><td colspan="8">No reports loaded.</td></tr>
           </tbody>
         </table>
       </div>
@@ -126,6 +143,7 @@ footer{text-align:center;padding:25px;color:var(--muted)}
       a firewall on Blogger, guarantee security, or modify your Blogger site.
       Review findings before taking action.
     </p>
+
     <p id="apiError" class="error" role="alert"></p>
   </section>
 </main>
@@ -134,10 +152,13 @@ footer{text-align:center;padding:25px;color:var(--muted)}
 
 <script>
 (() => {
-  // Replace with your deployed Cloudflare Worker URL.
-  const API_BASE = "https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev";
+  "use strict";
+
+  const API_BASE =
+    "https://site-scanner.solangikhalil92.workers.dev";
 
   const $ = id => document.getElementById(id);
+
   let token = sessionStorage.getItem("bsm_token") || "";
 
   function showDashboard(show) {
@@ -147,22 +168,46 @@ footer{text-align:center;padding:25px;color:var(--muted)}
   }
 
   async function api(path) {
-    if (!API_BASE.startsWith("https://") ||
-        API_BASE.includes("YOUR-WORKER")) {
-      throw new Error("Set your Cloudflare Worker URL in index.html.");
-    }
-
     const response = await fetch(API_BASE + path, {
-      headers: {Authorization: "Bearer " + token}
+      method: "GET",
+      headers: {
+        "Authorization": "Bearer " + token,
+        "Accept": "application/json"
+      },
+      cache: "no-store"
     });
 
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
         throw new Error("Access denied. Check your dashboard token.");
       }
+
       throw new Error("API error: " + response.status);
     }
+
     return response.json();
+  }
+
+  function formatDate(value) {
+    if (!value) return "—";
+
+    // SQLite CURRENT_TIMESTAMP is UTC.
+    const date = new Date(
+      value.includes("T") ? value : value.replace(" ", "T") + "Z"
+    );
+
+    return Number.isNaN(date.getTime())
+      ? value
+      : date.toLocaleString();
+  }
+
+  function addCell(row, value, className = "") {
+    const td = document.createElement("td");
+    td.textContent = String(value ?? "—");
+
+    if (className) td.className = className;
+
+    row.appendChild(td);
   }
 
   async function loadReports() {
@@ -171,48 +216,86 @@ footer{text-align:center;padding:25px;color:var(--muted)}
 
     try {
       const data = await api("/api/summary");
-      $("siteCount").textContent = data.siteCount;
-      $("scanCount").textContent = data.scanCount;
-      $("findingCount").textContent = data.findingCount;
-      $("updated").textContent = "Updated " + new Date().toLocaleString();
+
+      const sites = Array.isArray(data.sites)
+        ? data.sites : [];
+
+      const scans = Array.isArray(data.recent_scans)
+        ? data.recent_scans : [];
+
+      const totalFindings = scans.reduce(
+        (total, scan) => total + Number(scan.alert_count || 0),
+        0
+      );
+
+      $("siteCount").textContent = sites.length;
+      $("scanCount").textContent = scans.length;
+      $("findingCount").textContent = totalFindings;
+
+      $("updated").textContent =
+        "Updated " + new Date().toLocaleString();
 
       const body = $("reports");
       body.replaceChildren();
 
-      if (!data.scans.length) {
+      if (scans.length === 0) {
         const tr = document.createElement("tr");
         const td = document.createElement("td");
-        td.colSpan = 4;
-        td.textContent = "No scan reports yet. Run your first scan.";
+
+        td.colSpan = 8;
+        td.textContent =
+          "No scan reports yet. Run your first scan.";
+
         tr.appendChild(td);
         body.appendChild(tr);
       }
 
-      for (const item of data.scans) {
+      for (const item of scans) {
         const tr = document.createElement("tr");
-        const values = [
-          item.website,
-          item.scannedAt ? new Date(item.scannedAt).toLocaleString() : "—",
-          item.alertCount,
-          item.status
-        ];
 
-        values.forEach((value, index) => {
-          const td = document.createElement("td");
-          td.textContent = String(value ?? "—");
-          if (index === 3) td.className = "status " + item.status;
-          tr.appendChild(td);
-        });
+        const site = sites.find(
+          s => Number(s.id) === Number(item.site_id)
+        );
+
+        const website = site
+          ? site.name + " (" + site.url + ")"
+          : "Website #" + item.site_id;
+
+        const high = Number(item.high_count || 0);
+        const medium = Number(item.medium_count || 0);
+        const low = Number(item.low_count || 0);
+        const info = Number(item.info_count || 0);
+        const alerts = Number(item.alert_count || 0);
+
+        const review = high + medium + low > 0;
+
+        addCell(tr, website);
+        addCell(tr, formatDate(item.scanned_at));
+        addCell(tr, alerts);
+        addCell(tr, high);
+        addCell(tr, medium);
+        addCell(tr, low);
+        addCell(tr, info);
+
+        addCell(
+          tr,
+          review ? "Needs review" : "No alerts",
+          "status " + (review ? "needs_review" : "no_alerts")
+        );
+
         body.appendChild(tr);
       }
+
     } catch (err) {
       $("apiError").textContent = err.message;
+
       if (/access denied/i.test(err.message)) {
         sessionStorage.removeItem("bsm_token");
         token = "";
         showDashboard(false);
         $("loginError").textContent = err.message;
       }
+
     } finally {
       $("refresh").disabled = false;
     }
@@ -221,26 +304,34 @@ footer{text-align:center;padding:25px;color:var(--muted)}
   $("connect").addEventListener("click", async () => {
     token = $("token").value.trim();
     $("loginError").textContent = "";
+
     if (!token) {
       $("loginError").textContent = "Enter your access token.";
       return;
     }
+
     sessionStorage.setItem("bsm_token", token);
     showDashboard(true);
+
     await loadReports();
+
     if ($("apiError").textContent) {
+      const message = $("apiError").textContent;
+
       sessionStorage.removeItem("bsm_token");
       token = "";
       showDashboard(false);
-      $("loginError").textContent = $("apiError").textContent;
+      $("loginError").textContent = message;
     }
   });
 
   $("refresh").addEventListener("click", loadReports);
+
   $("logout").addEventListener("click", () => {
     sessionStorage.removeItem("bsm_token");
     token = "";
     $("token").value = "";
+    $("apiError").textContent = "";
     showDashboard(false);
   });
 
@@ -251,5 +342,6 @@ footer{text-align:center;padding:25px;color:var(--muted)}
   }
 })();
 </script>
+
 </body>
 </html>
